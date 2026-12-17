@@ -715,6 +715,7 @@ struct ncclComm {
   int p2pnChannels;
   int p2pnChannelsPerPeer;
   int p2pSchedGroupSize;
+  int* p2pBatchGroup; // Per p2p round: id of its uniform batch group (see ncclP2pBatchGroups)
   int p2pMaxPeers;
   // A2A NET peer envelope derived from the P2P channel schedule.
   int p2pA2aMinPeers;

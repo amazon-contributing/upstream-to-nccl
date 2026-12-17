@@ -1066,6 +1066,27 @@ static ncclResult_t initNvlDomainInfo(struct ncclComm* comm) {
 
 NCCL_PARAM(GroupSize, "P2P_SCHEDULE_GROUP_SIZE", NCCL_MAX_DEV_WORK_P2P_PER_BATCH);
 
+// Group consecutive p2p rounds while no channel could exceed NCCL_MAX_DEV_WORK_P2P_PER_BATCH works, assuming the worst
+// case of p2pnChannelsPerPeer parts per round (addP2pToPlan never uses more). It uses the same round -> channel mapping
+// as addP2pToPlan and only comm-wide values, so every rank gets the same groups and the per-batch cap can't cut inside
+// a group: batching stays uniform across ranks, with batches filled up to the cap instead of a fixed 8 rounds.
+static void ncclP2pBatchGroups(struct ncclComm* comm) {
+  int works[MAXCHANNELS] = {0};
+  int group = 0;
+  for (int r = 0; r < comm->nRanks; r++) {
+    uint8_t base = ncclP2pChannelBaseForRound(comm, r);
+    bool full = false;
+    for (int p = 0; p < comm->p2pnChannelsPerPeer; p++)
+      full |= works[ncclP2pChannelForPart(comm->p2pnChannels, base, p)] == NCCL_MAX_DEV_WORK_P2P_PER_BATCH;
+    if (full) {
+      group++;
+      memset(works, 0, sizeof(works));
+    }
+    for (int p = 0; p < comm->p2pnChannelsPerPeer; p++) works[ncclP2pChannelForPart(comm->p2pnChannels, base, p)]++;
+    comm->p2pBatchGroup[r] = group;
+  }
+}
+
 static ncclResult_t ncclP2pSchedule(struct ncclComm* comm) {
   ncclResult_t ret = ncclSuccess;
   struct ncclNodeRanks* nodeRanks = comm->nodeRanks;
@@ -1862,6 +1883,8 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   comm->p2pSchedule = ncclMemoryStackAlloc<ncclComm::P2pSchedulePair>(&comm->memPermanent, comm->nRanks);
   comm->planner.peers = ncclMemoryStackAlloc<ncclKernelPlanner::Peer>(&comm->memPermanent, comm->nRanks);
   NCCLCHECK(ncclP2pSchedule(comm));
+  comm->p2pBatchGroup = ncclMemoryStackAlloc<int>(&comm->memPermanent, comm->nRanks);
+  ncclP2pBatchGroups(comm);
   // initialize non-zero fields.
   comm->planner.bcast_info.minBcastPeer = INT_MAX;
   comm->planner.bcast_info.maxBcastPeer = INT_MIN;
