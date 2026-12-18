@@ -513,6 +513,9 @@ struct ncclKernelPlanner {
   int nTasksP2pSend, nTasksP2pRecv;
   int p2pCollOpCount;
   bool p2pCollNeedsIsolation;
+  // True while scheduling a p2p pass that fits in one batch per channel (see p2pPassFitsOneBatch in enqueue.cc): the
+  // group-of-NCCL_MAX_DEV_WORK_P2P_PER_BATCH batching rule is then not needed and is skipped.
+  bool p2pOneBatch;
   struct ncclIntruQueue<struct ncclTaskP2p, &ncclTaskP2p::next> p2pCollTaskQueue;
   cudaEvent_t collConfigLaunchCompletionEvent; // First non-null event passed in this group.
   bool collConfigLaunchCompletionEventMismatch;
