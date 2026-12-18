@@ -176,8 +176,10 @@ void ncclAddWorkBatchToPlan(struct ncclComm* comm, struct ncclKernelPlan* plan, 
         // Make sure we only aggregate p2p operations within the same p2p group (one group is
         // NCCL_MAX_DEV_WORK_P2P_PER_BATCH ops).
         // This enforces uniform batching accross ranks in the communicator and prevents hangs.
-        newBatch |= (p2pRound / NCCL_MAX_DEV_WORK_P2P_PER_BATCH) !=
-                    (chan->wipBatch.p2pRounds[i] / NCCL_MAX_DEV_WORK_P2P_PER_BATCH);
+        // Not needed when the whole pass fits in one batch per channel (comm->planner.p2pOneBatch).
+        if (!comm->planner.p2pOneBatch)
+          newBatch |= (p2pRound / NCCL_MAX_DEV_WORK_P2P_PER_BATCH) !=
+                      (chan->wipBatch.p2pRounds[i] / NCCL_MAX_DEV_WORK_P2P_PER_BATCH);
       }
     }
     if (workType == ncclDevWorkTypeBcast) {
@@ -1275,6 +1277,25 @@ static int calcP2pChannelCount(size_t totalSize, int minChannels, int maxChannel
   return nChannels;
 }
 
+// True if a pass is guaranteed to fit in one batch per channel on every rank: assuming the worst case of
+// p2pnChannelsPerPeer parts in every round, no channel gets more than NCCL_MAX_DEV_WORK_P2P_PER_BATCH works. It only
+// uses communicator-wide values, so every rank makes the same decision: either all ranks skip the group-of-8 rule
+// (and then the 8-op cap can't cut either, so each pass is exactly one batch per channel everywhere) or all keep it.
+// Batching stays uniform across ranks, which is what the rule guarantees. Requires p2p epochs, so that each pass
+// starts in a new batch.
+static bool p2pPassFitsOneBatch(struct ncclComm* comm) {
+  if (!ncclParamP2pEpochEnable()) return false;
+  int works[MAXCHANNELS] = {0};
+  for (int round = 0; round < comm->nRanks; round++) {
+    uint8_t base = ncclP2pChannelBaseForRound(comm, round);
+    for (int part = 0; part < comm->p2pnChannelsPerPeer; part++) {
+      int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base, part);
+      if (++works[channelId] > NCCL_MAX_DEV_WORK_P2P_PER_BATCH) return false;
+    }
+  }
+  return true;
+}
+
 static ncclResult_t scheduleP2pTasksToPlan(struct ncclComm* comm, int* p2pEpoch, int* p2pRound,
                                            struct ncclKernelPlan* plan, struct ncclKernelPlanBudget* budget) {
   int nRanks = comm->nRanks;
@@ -1307,6 +1328,8 @@ static ncclResult_t scheduleP2pTasksToPlan(struct ncclComm* comm, int* p2pEpoch,
       *p2pRound = 0;
       (*p2pEpoch)++;
     }
+    // Decide once per pass (kept if a pass continues in the next plan).
+    if (*p2pRound == 0) comm->planner.p2pOneBatch = p2pPassFitsOneBatch(comm);
     for (; *p2pRound < nRanks; (*p2pRound)++) {
       int sendRank = comm->p2pSchedule[*p2pRound].sendRank;
       int recvRank = comm->p2pSchedule[*p2pRound].recvRank;
