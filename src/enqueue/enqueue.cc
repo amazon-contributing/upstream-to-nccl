@@ -173,11 +173,10 @@ void ncclAddWorkBatchToPlan(struct ncclComm* comm, struct ncclKernelPlan* plan, 
       for (int i = 0; i < chan->wipBatch.nP2ps; i++) {
         // Do not allow the same round twice in the same batch, it would use the same connection.
         newBatch |= p2pRound == chan->wipBatch.p2pRounds[i];
-        // Make sure we only aggregate p2p operations within the same p2p group (one group is
-        // NCCL_MAX_DEV_WORK_P2P_PER_BATCH ops).
+        // Make sure we only aggregate p2p operations within the same p2p batch group (comm->p2pBatchGroup, sized at
+        // init so no channel can exceed NCCL_MAX_DEV_WORK_P2P_PER_BATCH works in one group).
         // This enforces uniform batching accross ranks in the communicator and prevents hangs.
-        newBatch |= (p2pRound / NCCL_MAX_DEV_WORK_P2P_PER_BATCH) !=
-                    (chan->wipBatch.p2pRounds[i] / NCCL_MAX_DEV_WORK_P2P_PER_BATCH);
+        newBatch |= comm->p2pBatchGroup[p2pRound] != comm->p2pBatchGroup[chan->wipBatch.p2pRounds[i]];
       }
     }
     if (workType == ncclDevWorkTypeBcast) {
