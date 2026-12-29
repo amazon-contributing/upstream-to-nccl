@@ -1609,10 +1609,17 @@ static ncclResult_t uploadProxyOps(struct ncclComm* comm, struct ncclKernelPlan*
   }
 
   if (hasp2p) {
+    // Advance all channels to one common p2pOpCount, past every id used in this plan.
+    // Bumping only the channels a plan used lets channels drift apart (e.g. 1-part p2p
+    // ops only use even channels). The proxy append loop (ncclProxyGetPostedOps) counts
+    // opCount changes against NCCL_PROXY_APPEND_BATCH_SIZE, so drifted channels make every
+    // channel switch count and slow proxy op pickup for the rest of the comm's lifetime.
+    // A common value keeps opCounts per channel strictly increasing and unique per plan.
+    uint64_t next = 0;
     for (int c = 0; c < MAXCHANNELS; c++) {
-      // Advance channel's p2pOpCount by number of p2p's in this plan channel.
-      comm->sharedRes->p2pOpCount[c] += p2pOpBump[c];
+      next = std::max(next, comm->sharedRes->p2pOpCount[c] + p2pOpBump[c]);
     }
+    for (int c = 0; c < MAXCHANNELS; c++) comm->sharedRes->p2pOpCount[c] = next;
   }
   return ncclSuccess;
 }
